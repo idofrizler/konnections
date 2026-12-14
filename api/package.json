@@ -9,12 +9,11 @@
   "scripts": {
     "build": "tsc",
     "start": "func start",
-    "test": "echo \"No tests yet\""
+    "test": "npm run build && node --test test/*.test.cjs"
   },
   "dependencies": {
     "@azure/functions": "^4.0.0",
-    "@azure/storage-blob": "^12.17.0",
-    "@google/genai": "^0.7.0"
+    "@azure/storage-blob": "^12.17.0"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

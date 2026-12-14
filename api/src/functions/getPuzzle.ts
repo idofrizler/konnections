@@ -1,29 +1,8 @@
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { BlobServiceClient } from "@azure/storage-blob";
-import { GoogleGenAI } from "@google/genai";
-import * as crypto from "crypto";
-
-// Polyfill for crypto if not available globally
-if (typeof globalThis.crypto === "undefined") {
-  (globalThis as any).crypto = crypto;
-}
-
-interface Category {
-  id: string;
-  label: string;
-  words: string[];
-  color: string;
-  difficulty: number;
-}
-
-interface GameBoard {
-  date: string;
-  categories: Category[];
-  allWords: string[];
-}
+import { fetchPuzzle, GameBoard, isValidDateKey } from "../puzzleSource";
 
 const CONTAINER_NAME = "puzzles";
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
 async function getBlobClient() {
   const connectionString = process.env.AZURE_STORAGE_CONNECTION_STRING;
@@ -61,7 +40,7 @@ async function cachePuzzle(dateKey: string, puzzle: GameBoard): Promise<void> {
   const blockBlobClient = containerClient.getBlockBlobClient(`${dateKey}.json`);
   
   const content = JSON.stringify(puzzle);
-  await blockBlobClient.upload(content, content.length, {
+  await blockBlobClient.upload(content, Buffer.byteLength(content, "utf8"), {
     blobHTTPHeaders: { blobContentType: "application/json" }
   });
   
@@ -75,57 +54,6 @@ async function streamToString(stream: NodeJS.ReadableStream): Promise<string> {
     stream.on("error", reject);
     stream.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
   });
-}
-
-async function generatePuzzleFromAPI(today: string): Promise<GameBoard> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY not configured");
-  }
-  
-  const ai = new GoogleGenAI({ apiKey });
-  
-  const searchResponse = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: `Search for the NYT Connections puzzle for today, ${today}. 
-    Find the 4 categories (Yellow, Green, Blue, Purple) and their 4 words each.
-    Return ONLY valid JSON in this exact format (no other text):
-    {
-      "date": "${today}",
-      "categories": [
-        {"label": "CATEGORY NAME", "words": ["WORD1", "WORD2", "WORD3", "WORD4"], "color": "YELLOW", "difficulty": 1},
-        {"label": "CATEGORY NAME", "words": ["WORD1", "WORD2", "WORD3", "WORD4"], "color": "GREEN", "difficulty": 2},
-        {"label": "CATEGORY NAME", "words": ["WORD1", "WORD2", "WORD3", "WORD4"], "color": "BLUE", "difficulty": 3},
-        {"label": "CATEGORY NAME", "words": ["WORD1", "WORD2", "WORD3", "WORD4"], "color": "PURPLE", "difficulty": 4}
-      ]
-    }
-    If you cannot find today's puzzle, provide the most recent one you can find.`,
-    config: {
-      tools: [{ googleSearch: {} }]
-    }
-  });
-
-  const responseText = searchResponse.text || "";
-  const jsonMatch = responseText.match(/\{[\s\S]*"categories"[\s\S]*\}/);
-  if (!jsonMatch) {
-    console.error("Could not find JSON in response:", responseText);
-    throw new Error("Failed to parse puzzle response");
-  }
-  
-  const data = JSON.parse(jsonMatch[0]);
-  const categories = data.categories.map((c: any) => ({
-    ...c,
-    id: Math.random().toString(36).substr(2, 9),
-    color: c.color
-  }));
-
-  const allWords = categories.flatMap((c: any) => c.words);
-  
-  return {
-    date: data.date || today,
-    categories,
-    allWords
-  };
 }
 
 function getFallbackPuzzle(): GameBoard {
@@ -149,7 +77,12 @@ export async function getPuzzle(request: HttpRequest, context: InvocationContext
   // The client sends their local date to handle timezone differences
   const dateParam = request.query.get("date");
   const dateKey = dateParam || new Date().toISOString().split('T')[0];
-  const today = new Date(dateKey).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+  if (!isValidDateKey(dateKey)) {
+    return {
+      status: 400,
+      jsonBody: { error: "Invalid 'date' parameter; expected YYYY-MM-DD" }
+    };
+  }
   
   context.log(`Fetching puzzle for date: ${dateKey}`);
   
@@ -167,10 +100,10 @@ export async function getPuzzle(request: HttpRequest, context: InvocationContext
       };
     }
     
-    context.log(`Cache miss for ${dateKey}, generating from API`);
+    context.log(`Cache miss for ${dateKey}, fetching from NYT`);
     
     try {
-      puzzle = await generatePuzzleFromAPI(today);
+      puzzle = await fetchPuzzle(dateKey);
       
       // Cache the puzzle for future users
       try {
@@ -189,7 +122,7 @@ export async function getPuzzle(request: HttpRequest, context: InvocationContext
         jsonBody: { puzzle, cached: false }
       };
     } catch (apiError) {
-      context.error("API generation failed:", apiError);
+      context.error("Puzzle source fetch failed:", apiError);
       const fallback = getFallbackPuzzle();
       return {
         status: 200,

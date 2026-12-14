@@ -41,7 +41,8 @@ function loadGameState(dateKey: string): SavedGameState | null {
   try {
     const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}${dateKey}`);
     if (saved) {
-      return JSON.parse(saved) as SavedGameState;
+      const state = JSON.parse(saved) as SavedGameState;
+      return state.puzzle.date === 'Fallback Puzzle' ? null : state;
     }
   } catch (e) {
     console.error('Failed to load game state:', e);
@@ -210,7 +211,7 @@ const App: React.FC = () => {
 
   // Save game state whenever relevant state changes
   useEffect(() => {
-    if (puzzle && tiles.length > 0) {
+    if (puzzle && puzzle.date !== 'Fallback Puzzle' && tiles.length > 0) {
       saveGameState(selectedDate, {
         puzzle,
         tiles,
